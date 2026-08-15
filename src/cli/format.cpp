@@ -18,9 +18,21 @@ const char* kAmber = "\033[33m";
 const char* kGreen = "\033[32m";
 const char* kRed = "\033[31m";
 
+// Display width in terminal columns, not bytes. The table uses "—" for empty
+// cells, which is three bytes and one column; padding by byte count leaves
+// every row with a free GPU visibly misaligned.
+std::size_t display_width(const std::string& s) {
+  std::size_t n = 0;
+  for (unsigned char c : s) {
+    if ((c & 0xC0) != 0x80) ++n;  // count leads, skip UTF-8 continuation bytes
+  }
+  return n;
+}
+
 std::string pad(const std::string& s, std::size_t w, bool right = false) {
-  if (s.size() >= w) return s.substr(0, w);
-  const std::string fill(w - s.size(), ' ');
+  const std::size_t width = display_width(s);
+  if (width >= w) return s;
+  const std::string fill(w - width, ' ');
   return right ? fill + s : s + fill;
 }
 
