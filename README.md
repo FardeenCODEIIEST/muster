@@ -428,9 +428,13 @@ so these are decided in advance:
 - Hostile multi-tenancy. This is a trusted lab. Isolation prevents accidents,
   not attacks, and pretending otherwise would be worse than saying so.
 - Distributed consensus. One controller, one WAL, recover on restart.
-- Preemption with checkpoint/restore. CRIU plus `cuda-checkpoint` is
-  fascinating and it is a v2 problem; wall-clock limits plus requeue get most
-  of the benefit for a fraction of the work.
+- Preemption. CRIU plus `cuda-checkpoint` is fascinating and it is a v2
+  problem. This has a real consequence worth stating plainly: **fair share
+  orders the queue, it cannot take a GPU back.** A user who starts a job before
+  their priority drops keeps that card until they finish or hit their limit, no
+  matter how far their share falls in the meantime. Fair share decides who goes
+  *next*, not who is running *now*. The wall-clock limit is the only thing that
+  bounds a running job, which is why the default is 8h rather than infinity.
 - Cloud bursting, billing, LDAP.
 
 ## Status

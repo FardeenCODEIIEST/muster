@@ -453,9 +453,13 @@ void Daemon::enforce_limits() {
     if (deadline.time_since_epoch().count() == 0 || now < deadline) continue;
 
     log_info("job " + std::to_string(j.id) + " hit its " + format_duration(j.limit) + " limit");
+    // SIGTERM and a grace, exactly as for `gq kill` and reclamation. This is
+    // the case where the courtesy matters most: an eight-hour training run
+    // reaching its deadline is precisely the job you want given a chance to
+    // write a checkpoint before it dies.
     auto it = live_.find(j.id);
-    if (it != live_.end() && it->second.cgroup) {
-      it->second.cgroup->kill_all();
+    if (it != live_.end()) {
+      begin_terminate(j.id);
     } else if (j.pid > 0 && runner::pid_alive(j.pid, j.pid_start)) {
       runner::kill_process_group(j.pid, SIGKILL);
     }
