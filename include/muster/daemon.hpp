@@ -37,6 +37,10 @@ struct Options {
   // wrong for a shared lab box — see "Running it for a whole lab" in the
   // README before widening it.
   int socket_mode = 0600;
+  // How long a job gets between SIGTERM and SIGKILL. Long enough for a
+  // training loop to write a checkpoint, short enough that `gq kill` still
+  // feels immediate.
+  Duration kill_grace = std::chrono::seconds(10);
   Duration default_limit = std::chrono::hours(8);
   Duration poll_interval = std::chrono::seconds(1);
   Duration job_retention = std::chrono::hours(72);
@@ -54,6 +58,16 @@ struct LiveJob {
   std::optional<runner::Cgroup> cgroup;
   std::string scrollback;  // recent output, capped, replayed on attach
   bool exited = false;     // output drained; awaiting waitpid
+  // Re-adopted from the WAL after a daemon restart. Recorded rather than
+  // inferred from master_fd: that fd is also -1 for the ordinary window
+  // between a job's output ending and its reaping, which made every finishing
+  // job briefly claim it had survived a restart.
+  bool adopted = false;
+  // Set when SIGTERM has been sent and SIGKILL is pending. The two cannot be
+  // issued back to back: a job needs real time to catch the signal and save
+  // its work, so escalation happens on a later tick.
+  bool terminating = false;
+  TimePoint kill_at{};
 };
 
 // An RPC client connection.
@@ -114,6 +128,10 @@ class Daemon {
   bool start_job(Job& j, const std::vector<int>& gpus);
   void enforce_limits();
   void apply_reclaim();
+  // Sends SIGTERM and schedules the SIGKILL. Returns without waiting.
+  void begin_terminate(int64_t job_id);
+  // Escalates any job whose grace has run out.
+  void enforce_kill_deadlines();
   void reap_children();
   void finalize_job(Job& j, JobState state, const std::string& reason, int exit_code);
   void recover();

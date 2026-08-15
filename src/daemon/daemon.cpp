@@ -170,10 +170,38 @@ void Daemon::tick() {
   reclaim_.observe(running, devices_, now);
 
   reap_children();
+  enforce_kill_deadlines();
   enforce_limits();
   apply_reclaim();
   schedule_pass();
   push_sse();
+}
+
+void Daemon::begin_terminate(int64_t job_id) {
+  auto it = live_.find(job_id);
+  if (it == live_.end() || it->second.pid <= 0) return;
+  if (it->second.terminating) return;  // already counting down
+
+  // The process group, so a shell wrapper passes it on to the real work.
+  runner::kill_process_group(it->second.pid, SIGTERM);
+  it->second.terminating = true;
+  it->second.kill_at = clock_->now() + opts_.kill_grace;
+}
+
+void Daemon::enforce_kill_deadlines() {
+  const TimePoint now = clock_->now();
+  for (auto& [id, lj] : live_) {
+    if (!lj.terminating || now < lj.kill_at) continue;
+    // The grace is spent. cgroup.kill takes the whole subtree at once; the
+    // process-group fallback is racier but is all that is available without
+    // cgroup v2.
+    if (lj.cgroup) {
+      lj.cgroup->kill_all();
+    } else if (lj.pid > 0) {
+      runner::kill_process_group(lj.pid, SIGKILL);
+    }
+    lj.terminating = false;  // escalated; reaping finishes the job off
+  }
 }
 
 void Daemon::schedule_pass() {
@@ -482,13 +510,11 @@ void Daemon::apply_reclaim() {
       case ReclaimAction::Reclaim: {
         log_warn("job " + std::to_string(j.id) + " (" + j.user + ") reclaimed after " +
                  format_duration(opts_.reclaim.window) + " idle");
+        // SIGTERM first, and then genuinely wait: a training loop given the
+        // chance will checkpoint. SIGKILL follows on a later tick.
         auto it = live_.find(j.id);
-        // SIGTERM first: a training loop given the chance will checkpoint.
-        if (it != live_.end() && it->second.pid > 0) {
-          runner::kill_process_group(it->second.pid, SIGTERM);
-        }
-        if (it != live_.end() && it->second.cgroup) {
-          it->second.cgroup->kill_all();
+        if (it != live_.end()) {
+          begin_terminate(j.id);
         } else if (j.pid > 0) {
           runner::kill_process_group(j.pid, SIGKILL);
         }
@@ -524,6 +550,7 @@ void Daemon::recover() {
       lj.id = j.id;
       lj.pid = j.pid;
       lj.master_fd = -1;  // the PTY died with the previous daemon
+      lj.adopted = true;
       if (!j.cgroup.empty() && path_exists(j.cgroup)) {
         // Reattach to the existing cgroup so kill and reclaim still work.
         if (auto cg = runner::Cgroup::create(j.id)) lj.cgroup = cg;
@@ -606,7 +633,7 @@ json::Value Daemon::state_json() const {
         v.set("limit_left_ms", json::Value(static_cast<int64_t>(
                                    std::max<int64_t>(0, to_millis(dl) - to_millis(now)))));
       }
-      v.set("adopted", json::Value(live_.count(j.id) && live_.at(j.id).master_fd < 0));
+      v.set("adopted", json::Value(live_.count(j.id) && live_.at(j.id).adopted));
     }
     return v;
   };

@@ -167,6 +167,19 @@ project directory that is often acceptable; if it isn't, use the next option.
 Per-submitter identity needs a privileged helper that `setuid`s to the
 submitter, and that isn't built.
 
+The first thing this bites you with: a job inherits the submitter's working
+directory, but runs as the daemon's user. Default home permissions are `0750`,
+so a job submitted from `/home/alice` cannot enter it and dies before it
+starts. Submit from somewhere both users can read — a shared project directory,
+or `--dir /tmp` — or make the homes traversable with `chmod 0711`. The failure
+says so explicitly rather than blaming your command:
+
+```console
+$ gq run -- python train.py
+gq: job 5 done — cannot enter working directory /home/alice: Permission denied
+    (the daemon runs as fardeen; use --dir to pick a directory it can read)
+```
+
 **Separate state dirs per user.** Everyone keeps their own daemon and their own
 socket, and you agree out-of-band on who owns which GPUs — the spreadsheet, but
 with working queues and reclamation inside each person's slice. Worse
@@ -182,6 +195,10 @@ sudo install -m755 build/gq /usr/local/bin/gq     # or just use ./build/gq
 gq daemon &                     # once per machine
 gq run -- python train.py       # from anywhere
 ```
+
+**The dashboard is at <http://127.0.0.1:7010> as soon as the daemon is up** —
+that's the default port, and the daemon prints the exact URL on startup. Change
+it with `--port`, or `--port 0` to turn the web server off entirely.
 
 No NVIDIA driver on this box? It still runs — the daemon falls back to a mock
 8-GPU node with a realistic NVLink topology, which is also how the interesting
@@ -251,17 +268,29 @@ parallelism leaves ranks idle for long stretches.
 
 ### The dashboard
 
-`gq daemon` serves a live dashboard on `http://127.0.0.1:7010` — GPU tiles with
-utilization, the queue in priority order with each job's position and estimated
-start, the current reservation, per-user fair-share bars, and reclamation
-countdowns. It updates over server-sent events, no polling and no JavaScript
-framework.
+`gq daemon` serves a live dashboard on **<http://127.0.0.1:7010>** — port
+**7010** by default, printed on startup as `dashboard: http://127.0.0.1:7010`.
+It shows GPU tiles with utilization, the queue in priority order with each job's
+position and estimated start, the current reservation, per-user fair-share bars,
+and reclamation countdowns. It updates over server-sent events, no polling and
+no JavaScript framework.
+
+Three endpoints, no build step and no bundler — the page is a single HTML file
+compiled into the binary, so there is nothing to serve from disk and nothing to
+install:
+
+| path | what it is |
+|---|---|
+| `/` | the dashboard itself |
+| `/api/state` | the whole state as JSON, the same blob `gq status` renders |
+| `/api/events` | server-sent events, one message per tick |
 
 Loopback by default: this is job control for everyone on the node, so exposing
-it needs `--bind 0.0.0.0` as a deliberate act.
+it needs `--bind 0.0.0.0` as a deliberate act. `--port 0` disables the web
+server; `--port -1` picks an ephemeral port.
 
-```
-gq daemon --port 7010 --bind 127.0.0.1
+```bash
+gq daemon --port 7010 --bind 127.0.0.1     # the defaults, spelled out
 ```
 
 ## Commands

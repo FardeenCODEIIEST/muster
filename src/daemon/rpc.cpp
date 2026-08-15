@@ -363,12 +363,11 @@ json::Value Daemon::rpc_kill(const json::Value& req) {
     return ok_reply();
   }
 
+  // SIGTERM now, SIGKILL after the grace. Issuing both here would mean the
+  // job never actually gets the chance to shut down cleanly.
   auto it = live_.find(id);
   if (it != live_.end() && it->second.pid > 0) {
-    runner::kill_process_group(it->second.pid, SIGTERM);
-  }
-  if (it != live_.end() && it->second.cgroup) {
-    it->second.cgroup->kill_all();
+    begin_terminate(id);
   } else if (j.pid > 0 && runner::pid_alive(j.pid, j.pid_start)) {
     runner::kill_process_group(j.pid, SIGKILL);
   }

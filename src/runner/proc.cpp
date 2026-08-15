@@ -23,12 +23,44 @@ void write_byte(int fd, char c) {
   }
 }
 
-[[noreturn]] void child_fail(int err_fd, int err) {
+// Which step of the child's setup failed. Sent alongside errno so the parent
+// can name the real cause: reporting a failed chdir as though the *command*
+// were unrunnable sends you hunting through file modes on the wrong file. In a
+// shared lab that is the common case — the daemon runs as one user and cannot
+// enter the submitter's home, which is where they submitted from.
+enum class ChildStage : int { Setsid = 1, Tty, Dup2, Chdir, Exec };
+
+struct ChildError {
+  int stage;
+  int err;
+};
+
+[[noreturn]] void child_fail(int err_fd, ChildStage stage, int err) {
   // The parent is waiting on this pipe; hand it the errno so it can report
   // "no such file" instead of a job that mysteriously exited.
-  ssize_t ignored = ::write(err_fd, &err, sizeof(err));
+  const ChildError ce{static_cast<int>(stage), err};
+  ssize_t ignored = ::write(err_fd, &ce, sizeof(ce));
   (void)ignored;
   _exit(127);
+}
+
+// Describes the failure in terms of what was being attempted.
+std::string describe(const ChildError& ce, const std::string& cmd, const std::string& dir) {
+  const std::string reason = std::strerror(ce.err);
+  switch (static_cast<ChildStage>(ce.stage)) {
+    case ChildStage::Chdir:
+      return "cannot enter working directory " + dir + ": " + reason +
+             (ce.err == EACCES ? " (the daemon runs as " + current_user() +
+                                 "; use --dir to pick a directory it can read)"
+                               : "");
+    case ChildStage::Setsid:
+    case ChildStage::Tty:
+    case ChildStage::Dup2:
+      return "could not set up the job's terminal: " + reason;
+    case ChildStage::Exec:
+    default:
+      return cmd + ": " + reason;
+  }
 }
 
 std::string join_gpus(const std::vector<int>& gpus) {
@@ -107,23 +139,43 @@ bool launch(const LaunchSpec& spec, Launched* out, std::string* err) {
 
     // New session, and adopt the PTY as the controlling terminal so job
     // control and isatty() behave as they would under a real shell.
-    if (setsid() < 0) child_fail(errp[1], errno);
-    if (ioctl(pty.slave, TIOCSCTTY, 0) < 0) child_fail(errp[1], errno);
+    if (setsid() < 0) child_fail(errp[1], ChildStage::Setsid, errno);
+    if (ioctl(pty.slave, TIOCSCTTY, 0) < 0) child_fail(errp[1], ChildStage::Tty, errno);
 
-    if (dup2(pty.slave, STDIN_FILENO) < 0) child_fail(errp[1], errno);
-    if (dup2(pty.slave, STDOUT_FILENO) < 0) child_fail(errp[1], errno);
-    if (dup2(pty.slave, STDERR_FILENO) < 0) child_fail(errp[1], errno);
+    if (dup2(pty.slave, STDIN_FILENO) < 0) child_fail(errp[1], ChildStage::Dup2, errno);
+    if (dup2(pty.slave, STDOUT_FILENO) < 0) child_fail(errp[1], ChildStage::Dup2, errno);
+    if (dup2(pty.slave, STDERR_FILENO) < 0) child_fail(errp[1], ChildStage::Dup2, errno);
     if (pty.slave > STDERR_FILENO) ::close(pty.slave);
 
-    if (!dir.empty() && chdir(dir.c_str()) != 0) child_fail(errp[1], errno);
+    if (!dir.empty() && chdir(dir.c_str()) != 0) child_fail(errp[1], ChildStage::Chdir, errno);
 
     setenv("CUDA_VISIBLE_DEVICES", cuda_env.c_str(), 1);
     setenv("MUSTER_JOB_ID", job_env.c_str(), 1);
     // Lets a script detect it is running under the scheduler.
     setenv("MUSTER", "1", 1);
 
+    // Hand the job a clean signal environment. Two things leak across exec and
+    // both are load-bearing here:
+    //
+    //   - The blocked mask. signalfd requires the daemon to block SIGINT and
+    //     SIGTERM, and a blocked mask survives fork *and* exec. Inheriting it
+    //     leaves every job unable to receive the exact signals used to stop
+    //     it: Ctrl-C through the PTY does nothing, and the SIGTERM in
+    //     "graceful stop, then kill" is silently discarded, so every job dies
+    //     by SIGKILL with no chance to checkpoint or clean up.
+    //   - Dispositions set to SIG_IGN, which also survive exec. The CLI
+    //     ignores SIGPIPE for its own sake; a job that inherits that sees
+    //     write errors where it expected to die quietly at the end of a pipe.
+    //
+    // Handlers reset to default on exec by themselves, so only these two need
+    // undoing.
+    sigset_t empty;
+    sigemptyset(&empty);
+    sigprocmask(SIG_SETMASK, &empty, nullptr);
+    signal(SIGPIPE, SIG_DFL);
+
     execvp(argv[0], argv.data());
-    child_fail(errp[1], errno);
+    child_fail(errp[1], ChildStage::Exec, errno);
   }
 
   // ---- parent ----
@@ -146,20 +198,20 @@ bool launch(const LaunchSpec& spec, Launched* out, std::string* err) {
   write_byte(go[1], 'g');
   ::close(go[1]);
 
-  // A successful exec closes errp[1], giving EOF. Anything read is the child's
-  // errno from a failed exec.
-  int child_errno = 0;
+  // A successful exec closes errp[1], giving EOF. Anything read is the stage
+  // and errno of whichever setup step failed.
+  ChildError ce{};
   ssize_t n;
   do {
-    n = ::read(errp[0], &child_errno, sizeof(child_errno));
+    n = ::read(errp[0], &ce, sizeof(ce));
   } while (n < 0 && errno == EINTR);
   ::close(errp[0]);
 
-  if (n == static_cast<ssize_t>(sizeof(child_errno))) {
+  if (n == static_cast<ssize_t>(sizeof(ce))) {
     int status = 0;
     waitpid(pid, &status, 0);
     ::close(pty.master);
-    return fail(spec.argv[0] + ": " + std::strerror(child_errno));
+    return fail(describe(ce, spec.argv[0], dir));
   }
 
   out->pid = pid;

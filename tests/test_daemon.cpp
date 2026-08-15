@@ -332,6 +332,73 @@ TEST(daemon, restart_readopts_a_job_whose_process_survived) {
   runner::kill_process_group(pid, SIGKILL);
 }
 
+TEST(daemon, kill_gives_the_job_a_chance_to_shut_down_cleanly) {
+  // `gq kill` used to send SIGTERM and then SIGKILL the cgroup on the very
+  // next line, so the grace period existed only in the comments and no job
+  // ever ran its handler. Two things had to be true for this to work: the
+  // child must not inherit the daemon's blocked signal mask (signalfd blocks
+  // SIGTERM, and the mask survives exec), and the SIGKILL must be deferred.
+  //
+  // A job that traps SIGTERM and exits 3 proves both: exit code 3 can only
+  // come from the handler running to completion.
+  TempDir dir;
+  FakeClock clock;
+  auto d = Daemon::create(test_options(dir.path, 2), &clock);
+  REQUIRE(d != nullptr);
+
+  // Running means exec succeeded, which is strictly earlier than bash having
+  // parsed and installed the trap. Killing inside that window kills a shell
+  // with no handler yet and proves nothing, so the job touches a file once the
+  // trap is armed and the test waits for it.
+  const std::string armed = dir.path + "/armed";
+  const std::string cleaned = dir.path + "/cleaned";
+  const int64_t id =
+      submit(*d, "priya", 1,
+             {"/bin/bash", "-c", "trap 'touch " + cleaned + "; exit 3' TERM; touch " + armed +
+                                     "; while :; do sleep 0.1; done"})["job"].as_int();
+  REQUIRE(settle(*d, [&] { return d->store().job(id)->state == JobState::Running; }));
+  REQUIRE(settle(*d, [&] { return path_exists(armed); }));
+
+  json::Value req = json::Value::object();
+  req.set("op", json::Value("kill"));
+  req.set("id", json::Value(id));
+  req.set("user", json::Value("priya"));
+  d->handle_request(req, -1);
+
+  // The handler running at all is the claim: it can only do so if SIGTERM was
+  // deliverable and the SIGKILL did not arrive in the same breath.
+  CHECK(settle(*d, [&] { return path_exists(cleaned); }));
+  ::unlink(armed.c_str());
+  ::unlink(cleaned.c_str());
+}
+
+TEST(daemon, a_job_finishing_normally_is_never_flagged_as_adopted) {
+  // The flag used to be inferred from "has no PTY", but a job loses its PTY
+  // twice: on a daemon restart, and — ordinarily — the moment its output ends.
+  // So every job briefly claimed to have survived a restart as it exited,
+  // which is alarming in `gq status` and simply untrue.
+  TempDir dir;
+  FakeClock clock;
+  auto d = Daemon::create(test_options(dir.path, 2), &clock);
+  REQUIRE(d != nullptr);
+
+  const int64_t id = submit(*d, "priya", 1, {"/bin/true"})["job"].as_int();
+  REQUIRE(settle(*d, [&] { return d->store().job(id)->state == JobState::Running; }));
+
+  // Tick through the window where output has drained but the child has not
+  // been reaped, and assert the flag never lights up.
+  for (int i = 0; i < 200 && !is_terminal(d->store().job(id)->state); ++i) {
+    const auto st = d->state_json();
+    if (const auto* running = st["running"].as_array()) {
+      for (const auto& rj : *running) {
+        if (rj["id"].as_int() == id) CHECK(!rj["adopted"].as_bool());
+      }
+    }
+    d->tick();
+  }
+  REQUIRE(is_terminal(d->store().job(id)->state));
+}
+
 TEST(daemon, restart_marks_a_job_failed_when_its_process_is_gone) {
   TempDir dir;
   FakeClock clock;
