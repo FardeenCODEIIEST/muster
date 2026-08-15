@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muster</title>
+<style>
+  :root {
+    --ground:  #EFF1F4;
+    --surface: #FBFCFD;
+    --sunken:  #E4E8ED;
+    --ink:     #171B21;
+    --muted:   #5C6773;
+    --faint:   #8A94A1;
+    --hair:    #D6DBE2;
+    --accent:  #A9680A;
+    --accent-bg: #F6EBD8;
+    --good:    #0E6F62;
+    --good-bg: #DDEEEA;
+    --alert:   #A93A2E;
+    --alert-bg:#F6E3E0;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  :root.dark {
+    --ground:  #0F1217;
+    --surface: #171B21;
+    --sunken:  #1D222A;
+    --ink:     #E6EBF1;
+    --muted:   #94A0AE;
+    --faint:   #6C7885;
+    --hair:    #262C35;
+    --accent:  #E0A244;
+    --accent-bg: #2B2214;
+    --good:    #45BCA6;
+    --good-bg: #122A27;
+    --alert:   #E5735F;
+    --alert-bg:#2E1A17;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0 20px 64px;
+    background: var(--ground); color: var(--ink);
+    font-family: var(--sans); font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  header {
+    display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap;
+    padding: 26px 0 18px; border-bottom: 2px solid var(--ink); margin-bottom: 24px;
+  }
+  h1 { font-size: 26px; font-weight: 780; letter-spacing: -0.03em; margin: 0; }
+  h1 span { color: var(--accent); }
+  .nodeinfo { font-family: var(--mono); font-size: 12px; color: var(--faint);
+              text-transform: uppercase; letter-spacing: 0.05em; }
+  .nodeinfo b { color: var(--muted); font-weight: 600; }
+  .live { margin-left: auto; display: flex; align-items: center; gap: 7px;
+          font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em;
+          text-transform: uppercase; color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
+  .dot.stale { background: var(--alert); }
+
+  h2 { font-size: 12px; font-family: var(--mono); font-weight: 620;
+       letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted);
+       margin: 0 0 12px; }
+
+  .gpus { display: grid; gap: 12px; margin-bottom: 28px;
+          grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); }
+  .gpu { background: var(--surface); border: 1px solid var(--hair);
+         border-radius: 6px; padding: 13px 15px; border-left: 3px solid var(--hair); }
+  .gpu.busy  { border-left-color: var(--good); }
+  .gpu.idle  { border-left-color: var(--accent); background: var(--accent-bg); }
+  .gpu-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .gpu-id { font-family: var(--mono); font-weight: 660; font-size: 13px; }
+  .gpu-name { font-size: 11px; color: var(--faint); text-align: right;
+              overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meter { height: 5px; background: var(--sunken); border-radius: 3px;
+           margin: 10px 0 7px; overflow: hidden; }
+  .meter i { display: block; height: 100%; background: var(--good); border-radius: 3px;
+             transition: width .4s ease; }
+  .gpu.idle .meter i { background: var(--accent); }
+  .gpu-stats { display: flex; justify-content: space-between;
+               font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .gpu-owner { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--hair);
+               font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
+  .gpu-owner .who { font-weight: 620; }
+  .gpu-free { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--hair);
+              font-size: 12px; color: var(--faint); font-style: italic; }
+
+  .cols { display: grid; gap: 26px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .cols { grid-template-columns: 1.45fr 1fr; } }
+
+  .panel { background: var(--surface); border: 1px solid var(--hair);
+           border-radius: 6px; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+       letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted);
+       text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--hair);
+       background: var(--sunken); }
+  td { padding: 9px 12px; border-bottom: 1px solid var(--hair); vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pos { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+  .who { font-weight: 600; }
+  .cmd { color: var(--muted); font-family: var(--mono); font-size: 11.5px;
+         max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .empty { padding: 22px 14px; color: var(--faint); font-style: italic; text-align: center; }
+
+  .pill { display: inline-block; font-family: var(--mono); font-size: 10px;
+          font-weight: 640; letter-spacing: 0.06em; text-transform: uppercase;
+          padding: 2px 7px; border-radius: 3px; }
+  .pill.run   { background: var(--good-bg);   color: var(--good); }
+  .pill.idle  { background: var(--accent-bg); color: var(--accent); }
+  .pill.warn  { background: var(--alert-bg);  color: var(--alert); }
+  .pill.done  { background: var(--sunken);    color: var(--muted); }
+  .pill.bf    { background: var(--accent-bg); color: var(--accent); }
+
+  .banner { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
+            background: var(--accent-bg); border: 1px solid var(--accent);
+            border-radius: 6px; padding: 11px 14px; margin-bottom: 14px; font-size: 13px; }
+  .banner b { color: var(--accent); }
+
+  .share { padding: 12px 14px; }
+  .share-row { margin-bottom: 13px; }
+  .share-row:last-child { margin-bottom: 0; }
+  .share-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 4px; }
+  .share-bar { height: 5px; background: var(--sunken); border-radius: 3px; overflow: hidden; }
+  .share-bar i { display: block; height: 100%; background: var(--muted); border-radius: 3px; }
+
+  footer { margin-top: 30px; font-family: var(--mono); font-size: 11px;
+           color: var(--faint); letter-spacing: 0.04em; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Muster<span>.</span></h1>
+    <div class="nodeinfo" id="nodeinfo">connecting…</div>
+    <div class="live"><span class="dot" id="dot"></span><span id="livetext">live</span></div>
+  </header>
+
+  <h2>GPUs</h2>
+  <div class="gpus" id="gpus"></div>
+
+  <div class="cols">
+    <div>
+      <h2>Queue</h2>
+      <div id="reservation"></div>
+      <div class="panel" id="queue"></div>
+
+      <h2 style="margin-top:26px">Running</h2>
+      <div class="panel" id="running"></div>
+    </div>
+    <div>
+      <h2>Fair share</h2>
+      <div class="panel share" id="share"></div>
+
+      <h2 style="margin-top:26px">Recently finished</h2>
+      <div class="panel" id="recent"></div>
+    </div>
+  </div>
+
+  <footer id="footer"></footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+    document.documentElement.classList.add("dark");
+  }
+
+  var el = function (id) { return document.getElementById(id); };
+  var esc = function (s) {
+    return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  };
+
+  function dur(ms) {
+    if (ms === undefined || ms === null) return "—";
+    var s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s";
+    if (s < 86400) return Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
+    return Math.floor(s / 86400) + "d " + String(Math.floor((s % 86400) / 3600)).padStart(2, "0") + "h";
+  }
+
+  function cmdOf(j) { return (j.cmd || []).join(" "); }
+
+  function renderGPUs(st) {
+    var out = "";
+    (st.devices || []).forEach(function (d) {
+      var job = d.job;
+      var idle = job && job.idle && job.idle !== "active";
+      var cls = job ? (idle ? "gpu idle" : "gpu busy") : "gpu";
+      out += '<div class="' + cls + '">';
+      out += '<div class="gpu-top"><span class="gpu-id">GPU ' + d.index + '</span>';
+      out += '<span class="gpu-name">' + esc(d.name) + "</span></div>";
+      out += '<div class="meter"><i style="width:' + (d.util_pct || 0) + '%"></i></div>';
+      out += '<div class="gpu-stats"><span>' + (d.util_pct || 0) + "% util</span><span>";
+      out += Math.round((d.mem_used_mb || 0) / 1024) + " / " + Math.round((d.mem_total_mb || 0) / 1024) + " GB</span></div>";
+      if (job) {
+        out += '<div class="gpu-owner"><span class="who">' + esc(job.user) + "</span>";
+        out += '<span class="num">job ' + job.id + (idle ? ' <span class="pill idle">idle</span>' : "") + "</span></div>";
+      } else {
+        out += '<div class="gpu-free">free</div>';
+      }
+      out += "</div>";
+    });
+    el("gpus").innerHTML = out || '<div class="empty">no devices reported</div>';
+  }
+
+  function renderQueue(st) {
+    var q = st.queued || [];
+    if (!q.length) {
+      el("queue").innerHTML = '<div class="empty">nothing waiting</div>';
+      return;
+    }
+    var out = "<table><thead><tr><th>#</th><th>User</th><th>GPUs</th><th>Command</th><th>Waiting</th><th>Starts in</th></tr></thead><tbody>";
+    q.forEach(function (j) {
+      var waited = st.now - j.submitted;
+      out += "<tr>";
+      out += '<td class="pos">' + j.position + "</td>";
+      out += '<td class="who">' + esc(j.user) + "</td>";
+      out += '<td class="num">' + j.gpus + "</td>";
+      out += '<td class="cmd" title="' + esc(cmdOf(j)) + '">' + esc(cmdOf(j)) + "</td>";
+      out += '<td class="num">' + dur(waited) + "</td>";
+      out += '<td class="num">' + (j.eta_ms !== undefined ? dur(j.eta_ms) : "—") + "</td>";
+      out += "</tr>";
+    });
+    el("queue").innerHTML = out + "</tbody></table>";
+  }
+
+  function renderReservation(st) {
+    var r = st.reservation;
+    if (!r) { el("reservation").innerHTML = ""; return; }
+    el("reservation").innerHTML =
+      '<div class="banner"><b>Reserved.</b> Job ' + r.job_id + " (" + esc(r.user) + ") needs " +
+      r.gpus + " GPUs and holds a guaranteed start in <b>" + dur(r.in_ms) + "</b>. " +
+      "Smaller jobs may run ahead of it only if they finish first.</div>";
+  }
+
+  function renderRunning(st) {
+    var rows = st.running || [];
+    if (!rows.length) {
+      el("running").innerHTML = '<div class="empty">nothing running</div>';
+      return;
+    }
+    var out = "<table><thead><tr><th>Job</th><th>User</th><th>GPUs</th><th>Command</th><th>Runtime</th><th>State</th></tr></thead><tbody>";
+    rows.forEach(function (j) {
+      var pill = '<span class="pill run">running</span>';
+      if (j.idle === "suspected") pill = '<span class="pill idle">idle ' + dur(st.now - j.idle_since) + "</span>";
+      if (j.idle === "notified") pill = '<span class="pill warn">reclaim in ' + dur(j.reclaim_in_ms) + "</span>";
+      if (j.adopted) pill += ' <span class="pill done">adopted</span>';
+      out += "<tr>";
+      out += '<td class="num">' + j.id + "</td>";
+      out += '<td class="who">' + esc(j.user) + "</td>";
+      out += '<td class="num">' + (j.assigned || []).join(",") + "</td>";
+      out += '<td class="cmd" title="' + esc(cmdOf(j)) + '">' + esc(cmdOf(j)) + "</td>";
+      out += '<td class="num">' + dur(j.runtime_ms) + "</td>";
+      out += "<td>" + pill + "</td>";
+      out += "</tr>";
+    });
+    el("running").innerHTML = out + "</tbody></table>";
+  }
+
+  function renderShare(st) {
+    var u = (st.usage || []).slice().sort(function (a, b) { return b.gpu_seconds - a.gpu_seconds; });
+    if (!u.length) {
+      el("share").innerHTML = '<div class="empty">no usage recorded yet</div>';
+      return;
+    }
+    var max = Math.max.apply(null, u.map(function (x) { return x.gpu_seconds; })) || 1;
+    var out = "";
+    u.forEach(function (x) {
+      var hours = (x.gpu_seconds / 3600).toFixed(2);
+      out += '<div class="share-row"><div class="share-head"><span class="who">' + esc(x.user) + "</span>";
+      out += '<span class="num">' + hours + " gpu-h · prio " + x.priority.toFixed(2) + "</span></div>";
+      out += '<div class="share-bar"><i style="width:' + Math.round((x.gpu_seconds / max) * 100) + '%"></i></div></div>';
+    });
+    out += '<div style="margin-top:12px;font-size:11.5px;color:var(--faint)">Usage decays with a 24h half-life. Lower usage means higher priority.</div>';
+    el("share").innerHTML = out;
+  }
+
+  function renderRecent(st) {
+    var rows = st.recent || [];
+    if (!rows.length) {
+      el("recent").innerHTML = '<div class="empty">nothing finished yet</div>';
+      return;
+    }
+    var out = "<table><thead><tr><th>Job</th><th>User</th><th>Ran for</th><th>Outcome</th></tr></thead><tbody>";
+    rows.forEach(function (j) {
+      var cls = j.state === "done" ? "done" : (j.state === "reclaimed" ? "idle" : "warn");
+      out += "<tr>";
+      out += '<td class="num">' + j.id + "</td>";
+      out += '<td class="who">' + esc(j.user) + "</td>";
+      out += '<td class="num">' + dur(j.runtime_ms) + "</td>";
+      out += '<td><span class="pill ' + cls + '">' + esc(j.state) + "</span>";
+      if (j.state === "done" && j.exit_code) out += ' <span class="num">exit ' + j.exit_code + "</span>";
+      out += "</td></tr>";
+    });
+    el("recent").innerHTML = out + "</tbody></table>";
+  }
+
+  function render(st) {
+    var free = (st.devices || []).filter(function (d) { return !d.job; }).length;
+    el("nodeinfo").innerHTML =
+      "<b>" + st.ngpu + "</b> gpu · <b>" + free + "</b> free · backend <b>" + esc(st.backend) + "</b>" +
+      " · reclaim after <b>" + dur(st.reclaim.window_ms) + "</b> idle";
+    renderGPUs(st);
+    renderReservation(st);
+    renderQueue(st);
+    renderRunning(st);
+    renderShare(st);
+    renderRecent(st);
+    el("footer").textContent =
+      "muster · " + new Date(st.now).toLocaleTimeString() +
+      " · jobs are never killed without a notification and " + dur(st.reclaim.grace_ms) + " of grace";
+  }
+
+  function setLive(ok, text) {
+    el("dot").className = ok ? "dot" : "dot stale";
+    el("livetext").textContent = text;
+  }
+
+  // Server-sent events, with polling as a fallback for anything that cannot
+  // hold the stream open.
+  var pollTimer = null;
+  function startPolling() {
+    if (pollTimer) return;
+    setLive(false, "polling");
+    pollTimer = setInterval(function () {
+      fetch("/api/state").then(function (r) { return r.json(); })
+        .then(render)
+        .catch(function () { setLive(false, "offline"); });
+    }, 2000);
+  }
+
+  if (window.EventSource) {
+    var src = new EventSource("/api/events");
+    src.onmessage = function (e) {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      setLive(true, "live");
+      try { render(JSON.parse(e.data)); } catch (err) { /* partial frame; next one will do */ }
+    };
+    src.onerror = function () { setLive(false, "reconnecting"); };
+  } else {
+    startPolling();
+  }
+  fetch("/api/state").then(function (r) { return r.json(); }).then(render).catch(startPolling);
+})();
+</script>
+</body>
+</html>
