@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -61,6 +62,34 @@ TEST(runner, launches_a_command_and_captures_its_output) {
   waitpid(out.pid, &status, 0);
   CHECK(WIFEXITED(status));
   CHECK_EQ(WEXITSTATUS(status), 0);
+  ::close(out.master_fd);
+}
+
+TEST(runner, the_pty_master_is_non_blocking) {
+  // The daemon is single-threaded and drains this fd in a loop until EAGAIN.
+  // On a blocking fd that loop parks inside read() as soon as the buffer
+  // empties, so the whole event loop — scheduling, RPC, the dashboard — stalls
+  // between a job's output lines. Any job that printed anything froze the
+  // daemon, and it looked like a dead webpage rather than a hung read.
+  //
+  // Asserted on the flag rather than by timing a read: a test that reproduces
+  // the stall would hang instead of failing.
+  LaunchSpec spec;
+  spec.job_id = 1;
+  spec.argv = {"/bin/sh", "-c", "echo one; sleep 5"};
+  spec.gpus = {0};
+
+  Launched out;
+  std::string err;
+  REQUIRE(launch(spec, &out, &err));
+  REQUIRE(out.master_fd >= 0);
+
+  const int flags = fcntl(out.master_fd, F_GETFL);
+  REQUIRE(flags >= 0);
+  CHECK((flags & O_NONBLOCK) != 0);
+
+  kill_process_group(out.pid, SIGKILL);
+  waitpid(out.pid, nullptr, 0);
   ::close(out.master_fd);
 }
 

@@ -24,7 +24,13 @@ bool open_pty(Pty* out, std::string* err) {
     return false;
   };
 
-  const int master = ::open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC);
+  // O_NONBLOCK on the master is load-bearing, not a nicety. The daemon drains
+  // this fd in a loop until EAGAIN, and on a blocking fd that read simply
+  // sleeps once the buffer is empty — parking the single-threaded event loop
+  // inside read() until the job happens to print again. Every job that writes
+  // anything at all would freeze scheduling, RPC and the dashboard between its
+  // own output lines. The slave stays blocking: it is the child's stdio.
+  const int master = ::open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
   if (master < 0) return fail("open /dev/ptmx");
   if (grantpt(master) != 0) {
     ::close(master);
