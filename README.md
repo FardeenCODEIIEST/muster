@@ -55,10 +55,128 @@ Two things fall out of that, and both are load-bearing:
   immediately. Silence during a wait is what makes people kill the command and
   go grab a GPU by hand.
 
+## Prerequisites
+
+**To build, you need three things, and nothing else:** Linux, a C++20 compiler
+(g++ 11+ or clang 14+), and CMake 3.20+. There are no third-party libraries to
+install — no package manager step, no vendored submodules. The finished binary
+links against libc, libstdc++, libm and libgcc_s, and that is the complete list:
+
+```console
+$ ldd build/gq
+	libstdc++.so.6 => /lib/x86_64-linux-gnu/libstdc++.so.6
+	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6
+	libgcc_s.so.1 => /lib/x86_64-linux-gnu/libgcc_s.so.1
+	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6
+```
+
+Notably, **the NVIDIA driver is not a build dependency.** NVML is loaded with
+`dlopen("libnvidia-ml.so.1")` at startup rather than linked, so the binary
+compiles and runs on a laptop with no GPU at all. That is deliberate: a
+scheduler you can only build on the machine you're scheduling is a scheduler
+nobody contributes to.
+
+**Linux is not optional.** This is not portable code and isn't trying to be —
+it is built directly on cgroup v2, `signalfd`, `epoll`, `/dev/ptmx`, `pipe2`,
+`accept4` and `/proc`. It will not build on macOS or Windows (WSL2 is fine).
+
+### What it needs at runtime, and what happens when that's missing
+
+This is the part that decides whether it works on *your* machine. Every one of
+these degrades rather than fails — the daemon starts and schedules jobs in all
+of them, it just loses a capability and says so in the log.
+
+| Needs | If it's missing | You lose |
+|---|---|---|
+| `libnvidia-ml.so.1` on the loader path (any NVIDIA driver) | falls back to the mock backend | real GPU data — utilization, memory and topology become simulated |
+| cgroup v2 mounted at `/sys/fs/cgroup`, delegated via `user@$UID.service` | falls back to signalling the process group | reliable teardown; a job that calls `setsid()` can escape the kill |
+| Linux 5.14+ (for `cgroup.kill`) | falls back to signalling each pid in the cgroup | atomic teardown — a process forking as we walk the list can survive |
+| A writable state directory | daemon exits | everything; this one is fatal |
+| Socket path under ~100 bytes | daemon exits with `socket path too long` | everything; see the note below |
+
+Two specific traps, both of which cost me time:
+
+- **`sudo gq daemon` is usually wrong.** The cgroup path targets *your*
+  delegated user slice, so running as root puts jobs somewhere else entirely.
+  Run it as the user who owns the work. Nothing here needs root.
+- **The unix socket path has a hard 108-byte limit** (`sun_path`), and the
+  socket lives inside the state directory. A deeply nested `MUSTER_STATE_DIR`
+  fails at bind time with a clear error, but if you've never hit this before the
+  cause is not obvious.
+
+You don't have to guess which of these applied. The daemon reports both on the
+first two lines it prints — this is a machine with a driver and working
+delegation:
+
+```console
+$ gq daemon
+info  muster daemon ready: 1 gpu(s) via nvml, socket /home/you/.local/state/muster/gqd.sock
+info  containment: cgroup v2 under /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/muster.slice
+```
+
+`via mock` means NVML didn't load, and a `containment:` warning instead of an
+info line means teardown is on the weaker fallback. `gq topo` prints the live
+backend too, on its first line.
+
+### What this was developed and tested on
+
+Everything below is what I ran it on. Anything close to this works; the table
+above is the authority on what "close" means.
+
+| | |
+|---|---|
+| OS / kernel | Ubuntu 24.04, Linux 7.0.0-28 (cgroup v2, `cgroup.kill` present) |
+| Toolchain | g++ 13.3.0, CMake 3.28.3 |
+| GPU | NVIDIA GeForce GTX 1650, driver 580.173.02 |
+| Multi-GPU behaviour | exercised on the mock 8-GPU backend, not on real silicon |
+
+That last row is the honest caveat: I own one card. Gang scheduling,
+reservations, backfill and topology-aware placement are all verified against
+the mock backend and the simulator, not against eight real GPUs. The scheduling
+logic is backend-agnostic — it consumes a device list and a topology matrix and
+does not care where they came from — but "runs correctly on a real 8-GPU node"
+is a claim I have not earned and am not making.
+
+### Running it for a whole lab
+
+The default is a **single-user daemon**: the RPC socket is `0600` and state
+lives under `$HOME`, so each user who runs `gq daemon` gets a private scheduler
+that believes every GPU is free — which defeats the entire point the moment two
+people do it. Pick one:
+
+**One shared daemon (what a lab actually wants).** One person runs the daemon;
+everyone else points at it through a group-readable socket:
+
+```bash
+sudo groupadd muster
+sudo usermod -aG muster alice bob                      # log out and back in
+sudo install -d -o "$(whoami)" -g muster -m 2710 /var/lib/muster
+
+gq daemon --state /var/lib/muster --socket-mode 0660   # not as root
+
+# every user, in their shell profile:
+export MUSTER_STATE_DIR=/var/lib/muster
+```
+
+The setgid bit (`2710`) is what makes the socket inherit the `muster` group;
+`--x` on the directory is all a client needs, so nobody but the daemon's owner
+can read the state log. **The caveat you must know before doing this: every job
+runs as the daemon's user, not as the person who submitted it.** Output files
+land with the wrong owner and `$HOME` is wrong. For a trusted lab sharing a
+project directory that is often acceptable; if it isn't, use the next option.
+Per-submitter identity needs a privileged helper that `setuid`s to the
+submitter, and that isn't built.
+
+**Separate state dirs per user.** Everyone keeps their own daemon and their own
+socket, and you agree out-of-band on who owns which GPUs — the spreadsheet, but
+with working queues and reclamation inside each person's slice. Worse
+scheduling, no shared-identity problem.
+
 ## Quickstart
 
 ```bash
 cmake -S . -B build && cmake --build build -j
+./build/muster_tests                              # 90 passed, 0 failed
 sudo install -m755 build/gq /usr/local/bin/gq     # or just use ./build/gq
 
 gq daemon &                     # once per machine
@@ -223,11 +341,14 @@ real one with `--trace philly.csv` — columns are
 
 - **Allocation that can't be politely ignored.** Every GPU scheduler assigns
   work by setting `CUDA_VISIBLE_DEVICES`, which is *advisory* — anyone can
-  override it and take a card that isn't theirs. Real enforcement is a cgroup
-  v2 device filter, and since cgroup v2 removed v1's `devices.deny`, that means
-  eBPF. Muster creates its cgroups under the delegated systemd user slice, so
-  none of it needs root, and falls back to process-group signalling where
-  cgroup v2 isn't available.
+  override it and take a card that isn't theirs. Muster puts each job in its
+  own cgroup under the delegated systemd user slice (so none of it needs root),
+  which buys reliable containment and teardown of the process tree, and falls
+  back to process-group signalling where cgroup v2 isn't available. It does
+  **not** yet enforce device visibility in the kernel: cgroup v2 removed v1's
+  `devices.deny`, so that requires attaching an eBPF `cgroup/dev` program, and
+  that isn't implemented. Allocation is still advisory; the cgroup is what makes
+  *kill* honest, not what makes *assignment* honest.
 - **VRAM quotas, honestly.** NVIDIA offers no general per-process memory cap
   outside MPS and MIG. So device *visibility* is enforced in the kernel and
   memory is enforced by *policy* — monitor, warn, then kill. Claiming otherwise
@@ -291,3 +412,135 @@ Multi-node is not implemented — see the non-goals above for the shape it shoul
 take when it is.
 
 Built by [@FardeenCODEIIEST](https://github.com/FardeenCODEIIEST).
+
+---
+
+## Techniques learned
+
+Kept as notes-to-self, because the point of building this was the parts I
+didn't know beforehand. Each one names where in the tree to look.
+
+### Process supervision
+
+**A PTY is what makes a scheduler feel like no scheduler.** A pipe makes
+programs buffer 4KB at a time and turns off their colour and progress bars,
+because `isatty()` says no. Allocating a pseudo-terminal instead — open
+`/dev/ptmx`, `grantpt`, `unlockpt`, `ptsname`, then `TIOCSCTTY` in the child to
+make it the controlling terminal — is what makes `tqdm` render live and Ctrl-C
+reach the process through the terminal line discipline rather than being
+faked by the client. `src/runner/pty.cpp`.
+
+**How to know whether `exec` failed.** After `fork`, the child is past the
+point where it can return an error to you. The trick is a pipe with
+`FD_CLOEXEC` set: the child writes `errno` into it only if `execvp` fails, so a
+successful exec closes it silently and the parent reads EOF. Zero bytes means
+success, four bytes means a real error to report. Pair it with a second
+handshake pipe so the child blocks until the parent has finished putting it in
+its cgroup. `src/runner/proc.cpp`.
+
+**A pid is not an identity.** Pids get recycled, so a stored pid can point at
+an unrelated process by the time you signal it — a genuinely dangerous bug,
+since the fallback path signals a whole process group. Recording the process
+start time from field 22 of `/proc/<pid>/stat` and re-checking it before
+trusting the pid makes the identity stable. Field 22 is also a lesson in
+parsing `/proc`: the comm field is in parentheses and can contain spaces and
+brackets, so you must scan from the *last* `)`, not split on whitespace.
+
+**cgroup v2 without root.** systemd delegates `user@$UID.service` to the
+logged-in user, so you can create cgroups underneath it with no privileges at
+all — which is what makes this installable by someone who doesn't own the
+machine. `cgroup.kill` (Linux 5.14+) then terminates an entire subtree
+atomically, closing the race where a process forks while you're walking
+`cgroup.procs`. This is the thing that actually solves killed PyTorch jobs
+leaving dataloader workers pinning VRAM. `src/runner/cgroup.cpp`.
+
+### Event-driven servers
+
+**Signals as file descriptors.** Signal handlers can only touch
+`volatile sig_atomic_t` and async-signal-safe functions, which makes reaping
+children from one genuinely painful. `signalfd` turns SIGCHLD and SIGTERM into
+readable fds that sit in the same `epoll` set as every socket, so the whole
+daemon is one loop with no handler-to-loop communication and no self-pipe
+trick. `src/daemon/loop.cpp`.
+
+**Never write directly to a socket from application code.** A blocking `write`
+to a client that has stopped reading stalls the entire daemon. Every write goes
+into a per-connection buffer, `EPOLLOUT` is enabled only while that buffer is
+non-empty, and short writes are normal rather than exceptional. The bug this
+causes if you get it wrong is subtle: I set `close_after_flush` *after* calling
+the write helper, which had already flushed synchronously, so the connection
+never closed and the client hung forever.
+
+**Mutating a container you're iterating.** Broadcasting output to attached
+clients while a failed write closes one of them invalidates the iterator
+mid-loop. Collect the target fds into a vector first, then act. Obvious in
+hindsight, invisible while writing it. `src/daemon/daemon.cpp`.
+
+### Durability
+
+**Write-ahead logging is smaller than it sounds.** Append a JSON record per
+state change, `fsync` before acknowledging anything, and snapshot periodically
+so replay stays bounded. The subtle half is crash recovery: a crash mid-append
+leaves a torn final record, so recovery must discard it *and truncate the file
+back to the last clean boundary*, or the next append produces a permanently
+corrupt log. Compaction is snapshot-then-`rename`, which is atomic on POSIX.
+`src/store/store.cpp`, and `store.discards_a_torn_final_record`.
+
+### Scheduling theory
+
+**Gang scheduling starves large jobs, and it's worse than intuition suggests.**
+Single-GPU jobs keep slipping into every gap that opens, so a 16-GPU job can
+wait days on a cluster that never looks full. The simulator quantifies it:
+0.5h wait for 1-GPU jobs against 54.57h for 16-GPU jobs under a greedy policy.
+
+**EASY backfill is the fix, and its correctness condition is precise.** Give
+the head-of-queue job a reservation, then let a smaller job run ahead *only* if
+it provably cannot delay that reservation — either it finishes before the
+reserved start, or it fits in GPUs that will still be spare at that instant.
+Getting the second clause wrong silently reintroduces starvation while still
+looking like it works, which is why the test simulates forward to the reserved
+instant and asserts the GPUs are genuinely free rather than checking the
+decision. `src/sched/sched.cpp`.
+
+**Fair share wants exponential decay, not a running total.** Priority falls as
+recent usage rises, with a 24-hour half-life, so yesterday's hog yields today
+but isn't punished all week. Decay-on-read (scale by `0.5^(Δt/half_life)` when
+touched) avoids sweeping every user on a timer. `decay_usage` in
+`src/store/store.cpp`.
+
+### Judgement, mostly learned the hard way
+
+**Test the mechanism, not the mock.** My mock GPU backend derived utilization
+from whether the job was in its `Active` idle-phase — which is *computed from
+utilization*. The loop was circular, so jobs could never go idle and the
+reclamation tests passed while proving nothing. Rewriting it to read real CPU
+tick deltas from `/proc` made it a genuine independent signal.
+
+**A too-clever default can disable a feature entirely.** A 15-minute grace
+period is right in production and swallows the whole window in a 30-second
+demo, so the ladder jumped straight from active to reclaimed with no visible
+warning state. Clamping the grace to `window/2` keeps every rung observable at
+any timescale. Defaults that are correct only at production scale are a real
+class of bug.
+
+**`string_view` will happily outlive its string.** `s = trim(s)` where `s` is a
+`string_view` parameter and `trim` returns a `std::string` binds to a temporary
+that dies at the end of the statement. It didn't crash — it silently made
+`--limit 2h` fail to parse. The fix is one word (`const std::string s =`), the
+lesson is that a view parameter reassigned from a value-returning function is
+always a bug.
+
+**Terminal alignment is a display-width problem, not a byte-count problem.**
+Padding with `s.size()` misaligns every row containing a multi-byte character:
+`—` is three bytes and one column. Counting UTF-8 lead bytes (`(c & 0xC0) !=
+0x80`) fixes the common case. `src/cli/format.cpp`.
+
+**`pkill -f` matches your own command line.** `pkill -f 'gq daemon'` killed the
+shell that ran it, because the pattern matched that shell's own arguments. The
+process died, the stale binary stayed, and I debugged the wrong build for a
+while. `pkill -x gq` is the correct tool.
+
+**Choose the language for the reader, not the sunk cost.** This existed as
+~1000 lines of working Go before being rewritten in C++, because the person who
+has to defend it in an interview knows C++ and not Go. Throwing away working
+code was correct; the alternative was a project I couldn't discuss.
