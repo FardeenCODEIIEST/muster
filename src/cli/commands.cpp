@@ -212,6 +212,19 @@ int cmd_daemon(const std::vector<std::string>& args) {
   opts.mock_gpus = std::atoi(flag_value(args, "--mock-gpus", "8").c_str());
   opts.http_port = std::atoi(flag_value(args, "--port", "7010").c_str());
   opts.http_bind = flag_value(args, "--bind", "127.0.0.1");
+  // Octal, like chmod, because that is the only notation anyone writes
+  // permission bits in. Refuse garbage rather than silently falling back to a
+  // mode the operator did not ask for — this one decides who can submit jobs.
+  {
+    const std::string m = flag_value(args, "--socket-mode", "0600");
+    char* end = nullptr;
+    const long v = std::strtol(m.c_str(), &end, 8);
+    if (m.empty() || *end != '\0' || v < 0 || v > 0777) {
+      std::cerr << "gq: --socket-mode expects an octal mode like 0600 or 0660\n";
+      return 2;
+    }
+    opts.socket_mode = static_cast<int>(v);
+  }
 
   if (auto d = parse_duration(flag_value(args, "--limit", "8h"))) opts.default_limit = *d;
   if (auto d = parse_duration(flag_value(args, "--reclaim-window", "5m"))) opts.reclaim.window = *d;

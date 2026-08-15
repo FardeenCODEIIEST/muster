@@ -34,6 +34,7 @@ daemon options:
       --mock-gpus N   devices to fake when backend=mock  (default 8)
       --port P        dashboard port, 0 disables         (default 7010)
       --bind ADDR     dashboard bind address             (default 127.0.0.1)
+      --socket-mode M octal mode on the RPC socket        (default 0600)
       --limit D       default job wall-clock limit       (default 8h)
       --reclaim-window D   idle time before notifying    (default 5m)
       --reclaim-grace D    grace after notifying         (default 15m)

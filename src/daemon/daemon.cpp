@@ -83,6 +83,15 @@ int Daemon::run() {
   if (http_port_actual_ > 0) {
     log_info("dashboard: http://127.0.0.1:" + std::to_string(http_port_actual_));
   }
+  // Say this out loud at startup. Whether job teardown is reliable is the first
+  // thing you want to know on an unfamiliar machine, and discovering it from a
+  // job that escaped its kill is the expensive way to find out.
+  if (runner::Cgroup::available()) {
+    log_info("containment: cgroup v2 under " + runner::Cgroup::root());
+  } else {
+    log_warn("containment: no delegated cgroup v2; falling back to process-group "
+             "signalling (a job calling setsid() can escape teardown)");
+  }
   loop_.run();
 
   // Leave running jobs alone on shutdown: they are in their own cgroups and

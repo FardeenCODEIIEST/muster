@@ -32,6 +32,11 @@ struct Options {
   // Loopback by default. This dashboard is job control for everyone on the
   // node, so exposing it to the network has to be a deliberate act.
   std::string http_bind = "127.0.0.1";
+  // Permission bits on the RPC socket. 0600 keeps the queue private to the
+  // user running the daemon, which is right for a personal workstation and
+  // wrong for a shared lab box — see "Running it for a whole lab" in the
+  // README before widening it.
+  int socket_mode = 0600;
   Duration default_limit = std::chrono::hours(8);
   Duration poll_interval = std::chrono::seconds(1);
   Duration job_retention = std::chrono::hours(72);

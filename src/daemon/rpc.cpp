@@ -79,8 +79,11 @@ bool Daemon::listen_rpc() {
     log_error("daemon: bind " + path + ": " + std::strerror(errno));
     return false;
   }
-  // The socket is the control plane for everyone's jobs; keep it to this user.
-  ::chmod(path.c_str(), 0600);
+  // The socket is the control plane for every job on the node. 0600 by
+  // default; a shared lab runs one daemon with 0660 and a common group.
+  if (::chmod(path.c_str(), static_cast<mode_t>(opts_.socket_mode)) != 0) {
+    log_warn("daemon: could not set socket mode: " + std::string(std::strerror(errno)));
+  }
   if (::listen(rpc_listen_fd_, 64) != 0) {
     log_error(std::string("daemon: listen: ") + std::strerror(errno));
     return false;
